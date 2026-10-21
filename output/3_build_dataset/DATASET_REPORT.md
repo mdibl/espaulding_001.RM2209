@@ -1,6 +1,6 @@
 # Step 3 - Dataset report
 
-Generated 2026-10-20 13:15 by `scripts/3_build_dataset.R`. 14 of 15 recordings have data; every ring holds 5 worms. P = plate (= round), R = ring.
+Generated 2026-10-21 15:17 by `scripts/3_build_dataset.R`. 14 of 15 recordings have data; every ring holds 5 worms. P = plate (= round), R = ring.
 
 ## Status per recording
 | recording | P | R | strain | worms (QC pass) | % time all 5 tracked | % worm-time touching | % worm-time clumped | review pending | lowest confidence | status |

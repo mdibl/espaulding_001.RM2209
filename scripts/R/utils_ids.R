@@ -9,21 +9,30 @@ suppressPackageStartupMessages(suppressWarnings({
 
 # ---- project root & config ---------------------------------------------------
 
-find_project_root <- function(start = getwd()) {
+# ROOT = the folder holding scripts/ and output/. DATA_ROOT = the nearest folder at or above ROOT that holds the raw
+# WORMLAB_* folders (they may sit one level up, e.g. when the pipeline lives in its own subfolder of the experiment).
+find_up <- function(start, test, what) {
   d <- normalizePath(start, mustWork = TRUE)
   repeat {
-    if (dir.exists(file.path(d, "WORMLAB_DATA_FILES")) && dir.exists(file.path(d, "scripts"))) return(d)
+    if (test(d)) return(d)
     parent <- dirname(d)
-    if (parent == d) stop("Could not find project root (folder containing WORMLAB_DATA_FILES and scripts/). ",
-                          "Run scripts from inside the project.")
+    if (parent == d) stop("Could not find ", what, ". Run scripts from inside the project.")
     d <- parent
   }
 }
+find_project_root <- function(start = getwd())
+  find_up(start, function(d) file.exists(file.path(d, "scripts", "config.yml")), "project root (folder containing scripts/config.yml)")
 
 ROOT <- Sys.getenv("WORMLAB_ROOT", find_project_root())
 CFG <- yaml::read_yaml(file.path(ROOT, "scripts", "config.yml"))
+DATA_ROOT <- find_up(ROOT, function(d) dir.exists(file.path(d, CFG$paths$data_dir)), paste0("raw data folder ", CFG$paths$data_dir))
+RAW_DIRS <- c(unlist(CFG$paths[c("data_dir", "metadata_dir", "project_dir", "video_dir")]), "WORMLAB_SCALE_IMAGES")
 
-proj_path <- function(...) file.path(ROOT, ...)
+proj_path <- function(...) {
+  parts <- c(...)
+  base <- if (length(parts) && sub("/.*", "", parts[1]) %in% RAW_DIRS) DATA_ROOT else ROOT
+  do.call(file.path, as.list(c(base, parts)))
+}
 # Every script writes only into its own numbered folder: output/<step>/ (same name as the script).
 STEPS <- c("1_ingest", "2_track_repair", "3_build_dataset", "4_genotype_compare")
 out_path <- function(step, ...) {

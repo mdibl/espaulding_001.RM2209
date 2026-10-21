@@ -577,6 +577,22 @@ md <- c(
   "## 9. How to review",
   "1. Open `review_queue.csv` (lowest confidence first). Each row gives the video file, frames, times and pixel positions (x,y from the top-left of the video) of the event, and `what_to_check`. The full-frame plots in `plots/` show every track and link.",
   "2. For anything you check, add a row to `scripts/review_decisions.csv`: `review_id`, `decision` (accept / reject / relink / swap / keep), `link_to` (for relink: the fragment id, e.g. 7.s1, from `track_mapping.csv`), `note`.",
-  "3. Rerun from this step: `Rscript scripts/run_all.R 2`. Reviewed items show `status = reviewed`; accepted and relinked links get confidence 1.", "")
+  "3. Rerun from this step: `Rscript scripts/run_all.R 2`. Reviewed items show `status = reviewed`; accepted and relinked links get confidence 1.", "",
+  "### Columns of `review_queue.csv`",
+  "| column | meaning |", "|---|---|",
+  "| `review_id` | Stable ID for this item. Copy it into `scripts/review_decisions.csv`. |",
+  "| `status` | `pending` or `reviewed` (a decision exists in `review_decisions.csv`). |",
+  "| `confidence` | The model's estimated probability that the call is right (section 6). **Blank = not scored**: a crossing where one track starts or ends inside it, an unlinked fragment with no earlier fragment free to continue it, or a small object (a size rule, not a link). Blank rows are listed first. |",
+  "| `event_type` | `edge_reentry` (worm left the frame and came back), `gap_link` (track lost and found again inside the frame), `clump_link` (worm matched across a clump), `unlinked_fragment` (new identity mid-recording, not linked), `crossing` (two tracked worms crossed), `small_object` (too small to be a whole worm), `manual` (a link you made with `relink`). |",
+  "| `recording_id`, `video_file` | Which recording, and the video to open. |",
+  "| `worm_id` | Worm identity (or identities) involved after repair. |",
+  "| `tracks` | WormLab track numbers: `t3 -> t8` = track 3 was linked to track 8; `t2 & t5` = tracks 2 and 5 crossed. |",
+  "| `frame_lost`, `frame_found` | Frame where the worm was lost and where it was found again. For a crossing: the first and last frame of the overlap. |",
+  "| `time_lost_s`, `time_found_s` | The same as video time in seconds, for scrubbing the video. |",
+  "| `lost_at_px`, `found_at_px` | x,y in video pixels from the top-left corner, where the worm was lost and found. |",
+  "| `best_alternative` | The strongest competing answer, with its confidence in brackets. For a link: the other fragment it could have been linked to (e.g. `7.s1 (0.55)`). For a crossing: `identities swapped`. If this number is close to `confidence`, the call is close. Blank = no competitor. |",
+  "| `agrees_with_simple_rule` | Whether a simple rule would make the same call as the model. For links, the rule is *nearest position*; for clump links and unlinked fragments, it is *closest body size*. `FALSE` marks where the model departs from common sense, so check those first. Blank = no simple rule applies (crossings, small objects). |",
+  "| `what_to_check` | The question to answer in the video, in plain words. |",
+  "| `decision`, `link_to`, `note` | Copied back from `scripts/review_decisions.csv` once you have reviewed the item. |", "")
 writeLines(md, out_path(2, "REPAIR_REPORT.md"))
 log_msg("2 done: ", uniqueN(mapping$worm_id, na.rm = TRUE), " worm identities; ", nrow(queue), " review items (", sum(queue$status == "pending"), " pending)")

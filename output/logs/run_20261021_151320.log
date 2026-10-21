@@ -1,0 +1,5 @@
+==== 2_track_repair.R
+Error in find_project_root() : 
+  Could not find project root (folder containing WORMLAB_DATA_FILES and scripts/). Run scripts from inside the project.
+Calls: sys.source ... withVisible -> eval -> eval -> Sys.getenv -> find_project_root
+Execution halted

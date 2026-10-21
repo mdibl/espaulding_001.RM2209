@@ -1,5 +1,5 @@
 # WormLab N2 vs RM2209 pipeline configuration.
-# All paths are relative to the project root (the directory that holds WORMLAB_DATA_FILES).
+# Raw-data folders (WORMLAB_*) are found at or above the folder holding scripts/; output_dir is relative to that folder.
 # All thresholds live here; scripts must not hard-code numbers.
 
 paths:

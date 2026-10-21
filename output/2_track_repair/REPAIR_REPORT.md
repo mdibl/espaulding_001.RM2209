@@ -1,6 +1,6 @@
 # Step 2 - Track repair report
 
-Generated 2026-10-20 13:14 by `scripts/2_track_repair.R`. Settings: `scripts/config.yml` (sections `repair`, `link_model`, `contact`). Model code: `scripts/R/utils_linkmodel.R`.
+Generated 2026-10-21 15:16 by `scripts/2_track_repair.R`. Settings: `scripts/config.yml` (sections `repair`, `link_model`, `contact`). Model code: `scripts/R/utils_linkmodel.R`.
 
 ## Summary
 - 222 WormLab tracks became 222 fragments: 75 debris, 31 clumps (2+ touching worms detected as one object), 116 worm fragments.
@@ -10,13 +10,11 @@ Generated 2026-10-20 13:14 by `scripts/2_track_repair.R`. Settings: `scripts/con
 
 ## 1. What the repair does
 Rules (fixed thresholds in `config.yml`, no learning):
-
 1. **Cut** each WormLab track where its centroid jumps > 250 um in one frame or its area suddenly changes by > 50% (another worm merging or leaving).
 2. **Classify** each fragment: *debris* (< 14 frames and moving < 100 um, or impossible size), *clump* (area or length > 1.6x the recording's typical single worm), otherwise *worm*.
 3. **Candidates**: fragment B is a candidate continuation of fragment A if B starts 1-70 frames (5 s) after A ends - up to 420 frames if both are at the frame edge - and within reach (300 um + 400 um/s x gap).
 
 Learned (the link model, sections 2-6):
-
 4. **Score** every candidate with the probability that it is the same worm.
 5. **Choose** links one-to-one across the whole recording so the total probability is highest (Hungarian algorithm), never linking two fragments that overlap in time, and only if the probability is at least 0.2.
 6. **Clumps and crossings**: match worms going into and out of clumps on body size; for every crossing, estimate whether the two worms kept their identities.
@@ -27,12 +25,7 @@ Fixed rules have to guess how much each cue matters - e.g. how far a worm can pl
 ## 3. What the model is
 Two **logistic regressions** - the same kind of model as a standard dose-response or presence/absence fit, not a neural network. Each one adds up a few measured differences, each multiplied by a fitted weight, and converts the sum into a probability between 0 and 1. A small ridge penalty (shrinking weights towards 0) is used because clean training data separate the classes almost perfectly, which would otherwise make the weights unstable.
 
-- **Motion model** (gaps up to 5 s, or 30 s at the frame edge): 
-    
-    ```
-    p = logistic( b0 + b1*distance + b2*gap + b3*direction change + b4*speed change + b5*length diff + b6*area diff + b7*width diff + b8*edge + b9*turning + b10*omega + b11*crowding + distance x (gap, edge, turning, crowding) )
-    ```
-
+- **Motion model** (gaps up to 5 s, or 30 s at the frame edge): `p = logistic( b0 + b1*distance + b2*gap + b3*direction change + b4*speed change + b5*length diff + b6*area diff + b7*width diff + b8*edge + b9*turning + b10*omega + b11*crowding + distance x (gap, edge, turning, crowding) )`
 - **Identity model** (clumps and long gaps, where position is no longer informative): body length, area and width differences, gap length, and size x gap.
 
 What is measured (all from the 1 s of track either side of the break; 3 s, 1 s away from the clump, for the identity model):
@@ -42,10 +35,10 @@ What is measured (all from the 1 s of track either side of the break; 3 s, 1 s a
 | f_logdist | log(1 + distance in um between B's first position and A's velocity-extrapolated position) |
 | f_loggap | log(gap in frames between A's last and B's first frame) |
 | f_heading | direction change between A's last 1 s of motion and B's first 1 s (0 = same, 1 = opposite; 0.5 if either is barely moving) |
-| f_speedratio | abs(log speed ratio) between A's last 1 s and B's first 1 s |
-| f_dlen | abs(log ratio) of median body length (A's last 1 s vs B's first 1 s) |
-| f_darea | abs(log ratio) of median body area |
-| f_dwidth | abs(log ratio) of median body width |
+| f_speedratio | |log speed ratio| between A's last 1 s and B's first 1 s |
+| f_dlen | |log ratio| of median body length (A's last 1 s vs B's first 1 s) |
+| f_darea | |log ratio| of median body area |
+| f_dwidth | |log ratio| of median body width |
 | f_edge | log(1 + distance of A's end from the frame edge, um) |
 | f_turn | how sharply A was turning in its last 1 s (radians) |
 | f_omega | A was in an omega bend in its last 1 s |
@@ -149,4 +142,22 @@ Does the confidence mean what it says? Held-out links grouped by their confidenc
 1. Open `review_queue.csv` (lowest confidence first). Each row gives the video file, frames, times and pixel positions (x,y from the top-left of the video) of the event, and `what_to_check`. The full-frame plots in `plots/` show every track and link.
 2. For anything you check, add a row to `scripts/review_decisions.csv`: `review_id`, `decision` (accept / reject / relink / swap / keep), `link_to` (for relink: the fragment id, e.g. 7.s1, from `track_mapping.csv`), `note`.
 3. Rerun from this step: `Rscript scripts/run_all.R 2`. Reviewed items show `status = reviewed`; accepted and relinked links get confidence 1.
+
+### Columns of `review_queue.csv`
+| column | meaning |
+|---|---|
+| `review_id` | Stable ID for this item. Copy it into `scripts/review_decisions.csv`. |
+| `status` | `pending` or `reviewed` (a decision exists in `review_decisions.csv`). |
+| `confidence` | The model's estimated probability that the call is right (section 6). **Blank = not scored**: a crossing where one track starts or ends inside it, an unlinked fragment with no earlier fragment free to continue it, or a small object (a size rule, not a link). Blank rows are listed first. |
+| `event_type` | `edge_reentry` (worm left the frame and came back), `gap_link` (track lost and found again inside the frame), `clump_link` (worm matched across a clump), `unlinked_fragment` (new identity mid-recording, not linked), `crossing` (two tracked worms crossed), `small_object` (too small to be a whole worm), `manual` (a link you made with `relink`). |
+| `recording_id`, `video_file` | Which recording, and the video to open. |
+| `worm_id` | Worm identity (or identities) involved after repair. |
+| `tracks` | WormLab track numbers: `t3 -> t8` = track 3 was linked to track 8; `t2 & t5` = tracks 2 and 5 crossed. |
+| `frame_lost`, `frame_found` | Frame where the worm was lost and where it was found again. For a crossing: the first and last frame of the overlap. |
+| `time_lost_s`, `time_found_s` | The same as video time in seconds, for scrubbing the video. |
+| `lost_at_px`, `found_at_px` | x,y in video pixels from the top-left corner, where the worm was lost and found. |
+| `best_alternative` | The strongest competing answer, with its confidence in brackets. For a link: the other fragment it could have been linked to (e.g. `7.s1 (0.55)`). For a crossing: `identities swapped`. If this number is close to `confidence`, the call is close. Blank = no competitor. |
+| `agrees_with_simple_rule` | Whether a simple rule would make the same call as the model. For links, the rule is *nearest position*; for clump links and unlinked fragments, it is *closest body size*. `FALSE` marks where the model departs from common sense, so check those first. Blank = no simple rule applies (crossings, small objects). |
+| `what_to_check` | The question to answer in the video, in plain words. |
+| `decision`, `link_to`, `note` | Copied back from `scripts/review_decisions.csv` once you have reviewed the item. |
 

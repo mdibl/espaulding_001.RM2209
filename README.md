@@ -7,6 +7,8 @@ These are C. elegans locomotion recordings: 5 plates (= rounds) × 3 rings, with
 
 ## Folders
 
+The pipeline (`scripts/`, `output/`, this README) sits in `espaulding_001.wormlab/`. The raw `WORMLAB_*` folders sit one level up, in the experiment folder. The scripts find them in either place.
+
 | Folder | Contents |
 |---|---|
 | `WORMLAB_DATA_FILES/` | Raw WormLab CSV exports, `ROUND_x/RING_y/` (**read-only**) |
@@ -18,7 +20,7 @@ These are C. elegans locomotion recordings: 5 plates (= rounds) × 3 rings, with
 
 ## Run it
 
-From this folder:
+From this folder (`espaulding_001.wormlab/`):
 
 ```
 Rscript scripts/run_all.R        # all 4 steps, ~15 min (step 1 reads every file from the share)

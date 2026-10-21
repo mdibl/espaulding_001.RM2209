@@ -1,0 +1,8 @@
+# macOS
+.DS_Store
+
+# Regenerable cache
+output/_cache/
+
+# Large dataset outputs (kept on the spauldinglab share, not in git)
+output/3_build_dataset/*.csv.gz

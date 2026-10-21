@@ -1,0 +1,5 @@
+# Human review decisions, applied on the next run of step 2. Copy review_id from output/2_track_repair/review_queue.csv.
+# decision: accept (link / identity is right) | reject (remove this link) | relink (link to the fragment in link_to)
+#           | swap (crossing: the two worms swapped identity) | keep (unlinked fragment: it really is a separate worm)
+# link_to : fragment id (e.g. 7.s1) for relink; for an unlinked fragment, the fragment it continues from.
+review_id,decision,link_to,note

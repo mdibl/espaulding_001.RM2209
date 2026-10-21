@@ -1,0 +1,9 @@
+metric,label,level,n_worms,n_recordings,mean_N2,mean_RM2209,estimate_RM2209_minus_N2,ci_low,ci_high,p_model,p_model_holm,p_recording_means_ttest,df,singular_fit,share_plates,share_rings,share_within_ring
+speed_1s_um_s,"Speed (um/s, 1 s windows)",worm,85,14,139,53.8,-80.2,-137,-23.2,0.0115,0.0921,0.00553,8.41,FALSE,0.267,0.246,0.487
+reversals_per_min,Reversals per min,worm,85,14,5.18,7.08,1.88,-0.804,4.57,0.146,0.582,0.0697,8.34,FALSE,0.0233,0.256,0.72
+omega_per_min,Omega bends per min,worm,85,14,0.568,0.719,0.175,-0.482,0.832,0.561,1,0.642,8.65,FALSE,0.174,0.4,0.427
+frac_idle,Fraction of time idle,worm,85,14,0.0187,0.0182,0.00141,-0.0223,0.0252,0.896,1,0.963,8.8,TRUE,0,0.303,0.697
+mean_length_um,Body length (um),worm,85,14,987,935,-50.1,-106,5.7,0.0722,0.361,0.103,8.08,FALSE,0.458,0.335,0.207
+frac_time_in_contact,Fraction of tracked time touching another worm,worm,85,14,0.0482,0.116,0.0601,0.00301,0.117,0.0393,0.275,0.164,83,TRUE,0,0,1
+pct_worm_time_touching,% worm-time touching (per recording),recording,,14,4.2,7.24,3.04,-1.29,7.37,0.152,0.582,0.223,12,TRUE,0,1,
+pct_worm_time_clumped,% worm-time clumped (per recording),recording,,14,3.49,17.4,14,0.584,27.4,0.0428,0.275,0.0657,7.9,FALSE,0.0211,0.979,

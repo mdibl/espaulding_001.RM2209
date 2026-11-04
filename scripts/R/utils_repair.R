@@ -34,14 +34,11 @@ zoo_fill <- function(v) {  # carry last observation forward/backward so rolling 
   v
 }
 
-make_segments <- function(frames, rp, extra_splits = NULL) {
+make_segments <- function(frames, rp) {
   frames <- copy(frames)
   setorder(frames, recording_id, track, frame)
   splits <- frames[, .(split_frame = find_split_frames(frame, step_um, area_um2, rp)), by = .(recording_id, track)]
   splits[, reason := "automatic"]
-  # human-requested splits (e.g. an identity swap at a crossing confirmed in review)
-  if (!is.null(extra_splits) && nrow(extra_splits)) splits <- unique(rbind(splits, extra_splits[, .(recording_id, track, split_frame, reason = "review")]),
-                                                                     by = c("recording_id", "track", "split_frame"))
   # segment number = 1 + number of split frames at or before this frame
   frames[, seg_n := {
     sf <- splits[recording_id == .BY$recording_id & track == .BY$track, sort(split_frame)]

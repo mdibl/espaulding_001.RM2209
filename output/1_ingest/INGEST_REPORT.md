@@ -1,9 +1,10 @@
 # Step 1 - Ingest report
 
-Generated 2026-10-20 13:14 by `scripts/1_ingest.R`.
+Generated 2026-11-04 12:36 by `scripts/1_ingest.R`.
 
 ## Data
 - 14 of 15 recordings have exported data; missing: D2_R05_RG3.
+- All recordings use the original WormLab exports (no hand-repaired re-export with a `repair` suffix found yet).
 - 918 data files read (18 per-ring metrics + 3 per-track files per worm track). All metric files agree on which frames each track is present in.
 - 14 fps, 4200-4201 frames (300 s) per recording. Pixel size from each WormLab project (6.54-7.41 um/px) matches the conditions sheet.
 

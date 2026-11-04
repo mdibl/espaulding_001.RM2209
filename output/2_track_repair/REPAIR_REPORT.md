@@ -1,12 +1,12 @@
 # Step 2 - Track repair report
 
-Generated 2026-10-21 15:16 by `scripts/2_track_repair.R`. Settings: `scripts/config.yml` (sections `repair`, `link_model`, `contact`). Model code: `scripts/R/utils_linkmodel.R`.
+Generated 2026-11-04 12:36 by `scripts/2_track_repair.R`. Settings: `scripts/config.yml` (sections `repair`, `link_model`, `contact`). Model code: `scripts/R/utils_linkmodel.R`.
 
 ## Summary
 - 222 WormLab tracks became 222 fragments: 75 debris, 31 clumps (2+ touching worms detected as one object), 116 worm fragments.
 - 22 links re-joined worm fragments, giving 94 worm identities for 14 recordings x 5 worms = 70 real worms.
-- `review_queue.csv` lists 109 items (109 pending): 58 crossing, 25 unlinked fragment, 4 small object, 20 edge reentry, 2 gap link.
-- On held-out recordings the link model picked the right continuation 99.7% of the time; the simple nearest-position rule 99.7%. The model is not more accurate than common sense at *choosing*; what it adds is a calibrated confidence for each call, which decides what goes to the top of the review queue.
+- `review_queue.csv` lists 109 events to check while repairing the tracks in WormLab (167 rows, because a crossing is listed under both worms): 58 crossing, 20 edge reentry, 25 unlinked fragment, 4 small object, 2 gap link.
+- On held-out recordings the link model picked the right continuation 99.7% of the time; the simple nearest-position rule 99.7%. The model is not more accurate than common sense at *choosing*; what it adds is a calibrated confidence for each call, which shows which calls in the review queue are least certain.
 
 ## 1. What the repair does
 Rules (fixed thresholds in `config.yml`, no learning):
@@ -79,7 +79,7 @@ How to read the top motion terms: the further fragment B starts from where A was
 - **No human labels.** WormLab follows most worms without a break for long stretches. 92 such tracks (each at least 40 s long) are taken as ground truth.
 - **Artificial breaks.** In each track up to 30 points are chosen and a gap of 1 to 70 frames is cut out (up to 420 near the edge). The piece after the gap is the right answer. Points near the frame edge, in turns or omega bends, or with another worm within 1 mm are 4x more likely to be chosen, because that is where real breaks happen: 1425 of 2426 breaks were at such places.
 - **Wrong answers.** Every other worm visible at the moment the gap ends, and within reach, is a wrong candidate (529 in total). For the identity model, the same worm 5-200 s later is the right answer and every other worm at that time is wrong (640 tests).
-- **Key assumption:** WormLab's unbroken tracks are correct. If WormLab silently swapped two worms inside a track, the model learned from that mistake. The crossing check (section 6) and the human review are the safeguards.
+- **Key assumption:** WormLab's unbroken tracks are correct. If WormLab silently swapped two worms inside a track, the model learned from that mistake. The crossing check (section 6) and the repair of every queued event in WormLab are the safeguards.
 
 ## 5. How it was tested
 The model was fitted on 8 recordings and tested on the other 6 (split within each strain), so every test break comes from recordings it never saw. The final model used on the data was then refitted on all recordings. The nearest-position rule (pick the candidate closest to where the worm was heading) is shown as a common-sense baseline.
@@ -106,13 +106,13 @@ Does the confidence mean what it says? Held-out links grouped by their confidenc
 | [0.95,0.99) | 55 | 0.973 | 1.000 |
 | [0.99,1] | 902 | 1.000 | 0.999 |
 
-**Reading this:** for short gaps both the model and the simple rule are almost always right; the model's advantage is that it says *how sure* it is, which drives the review queue. For clumps and long gaps, body size separates same-strain worms only weakly (see the identity row), so those links are rarely made and appear in the review queue as unlinked fragments.
+**Reading this:** for short gaps both the model and the simple rule are almost always right; the model's advantage is that it says *how sure* it is, shown as `confidence` in the review queue. For clumps and long gaps, body size separates same-strain worms only weakly (see the identity row), so those links are rarely made and appear in the review queue as unlinked fragments.
 
 ## 6. How it is used on the real data
 - **Confidence of a link** = its probability / (its probability + probabilities of all competing candidates for the same end or start + 7.8e-05 for 'none of them'). With no competitor and a high probability it is close to 1; two similar candidates give about 0.5 each.
 - **Clumps**: every way of matching worms in to worms out (including 'left unseen') is weighed by the identity model; a link's confidence is the share of the total weight held by matchings that contain it.
 - **Crossings**: when two worms cross and WormLab keeps both tracks, the before/after ends are scored both ways; confidence = probability the identities were kept. Swaps are never changed automatically.
-- **Simple-rule check**: `agrees_with_simple_rule` in the review queue says whether the nearest-position rule (links) or closest-body-size rule (clumps, unlinked fragments) would have made the same call. 3 of 22 applied links disagree: D1_R01_RG3_6.s1_to_9.s1, D1_R01_RG3_11.s1_to_18.s1, D1_R01_RG3_17.s1_to_19.s1.
+- **Simple-rule check**: for each applied link, the report checks whether the nearest-position rule (links) or closest-body-size rule (clump links) would have made the same call. 3 of 22 applied links disagree: D1_R01_RG3 W06 (t6 -> t9, frame 868); D1_R01_RG3 W07 (t11 -> t18, frame 3536); D1_R01_RG3 W09 (t17 -> t19, frame 3751). These are worth a closer look in WormLab.
 
 ## 7. Limits - when not to trust it
 - Artificial breaks in clean tracks are easier than real ones, which happen at collisions and edges. Expect real accuracy to be somewhat lower than the test table, especially for edge re-entries with long gaps (beyond most training gaps).
@@ -121,43 +121,39 @@ Does the confidence mean what it says? Held-out links grouped by their confidenc
 - Debris / clump classes are threshold rules; `small_object` items in the queue are worm-sized-but-small detections that were excluded.
 
 ## 8. Results per recording
-| recording_id | tracks | fragments | debris | clumps | links | identities | lowest_conf | review_items | pending |
-|---|---|---|---|---|---|---|---|---|---|
-| D1_R01_RG1 | 8 | 8 | 0 | 0 | 3 | 5 | 0.48 | 5 | 5 |
-| D1_R01_RG2 | 9 | 9 | 0 | 2 | 0 | 7 | - | 9 | 9 |
-| D1_R01_RG3 | 20 | 20 | 0 | 0 | 11 | 9 | 0.15 | 18 | 18 |
-| D1_R02_RG1 | 9 | 9 | 0 | 2 | 2 | 5 | 0.54 | 7 | 7 |
-| D1_R02_RG2 | 9 | 9 | 0 | 4 | 0 | 5 | - | 1 | 1 |
-| D1_R02_RG3 | 12 | 12 | 0 | 0 | 2 | 10 | 1.00 | 14 | 14 |
-| D2_R03_RG1 | 6 | 6 | 0 | 0 | 0 | 6 | - | 8 | 8 |
-| D2_R03_RG2 | 69 | 69 | 42 | 21 | 1 | 5 | 1.00 | 2 | 2 |
-| D2_R03_RG3 | 5 | 5 | 0 | 0 | 0 | 5 | - | 5 | 5 |
-| D2_R04_RG1 | 37 | 37 | 31 | 0 | 0 | 6 | - | 7 | 7 |
-| D2_R04_RG2 | 7 | 7 | 0 | 1 | 0 | 6 | - | 4 | 4 |
-| D2_R04_RG3 | 10 | 10 | 0 | 0 | 1 | 9 | 1.00 | 7 | 7 |
-| D2_R05_RG1 | 12 | 12 | 1 | 1 | 0 | 10 | - | 15 | 15 |
-| D2_R05_RG2 | 9 | 9 | 1 | 0 | 2 | 6 | 1.00 | 7 | 7 |
+| recording_id | tracks | fragments | debris | clumps | links | identities | lowest_conf | review_events |
+|---|---|---|---|---|---|---|---|---|
+| D1_R01_RG1 | 8 | 8 | 0 | 0 | 3 | 5 | 0.48 | 5 |
+| D1_R01_RG2 | 9 | 9 | 0 | 2 | 0 | 7 | - | 9 |
+| D1_R01_RG3 | 20 | 20 | 0 | 0 | 11 | 9 | 0.15 | 18 |
+| D1_R02_RG1 | 9 | 9 | 0 | 2 | 2 | 5 | 0.54 | 7 |
+| D1_R02_RG2 | 9 | 9 | 0 | 4 | 0 | 5 | - | 1 |
+| D1_R02_RG3 | 12 | 12 | 0 | 0 | 2 | 10 | 1.00 | 14 |
+| D2_R03_RG1 | 6 | 6 | 0 | 0 | 0 | 6 | - | 8 |
+| D2_R03_RG2 | 69 | 69 | 42 | 21 | 1 | 5 | 1.00 | 2 |
+| D2_R03_RG3 | 5 | 5 | 0 | 0 | 0 | 5 | - | 5 |
+| D2_R04_RG1 | 37 | 37 | 31 | 0 | 0 | 6 | - | 7 |
+| D2_R04_RG2 | 7 | 7 | 0 | 1 | 0 | 6 | - | 4 |
+| D2_R04_RG3 | 10 | 10 | 0 | 0 | 1 | 9 | 1.00 | 7 |
+| D2_R05_RG1 | 12 | 12 | 1 | 1 | 0 | 10 | - | 15 |
+| D2_R05_RG2 | 9 | 9 | 1 | 0 | 2 | 6 | 1.00 | 7 |
 
-## 9. How to review
-1. Open `review_queue.csv` (lowest confidence first). Each row gives the video file, frames, times and pixel positions (x,y from the top-left of the video) of the event, and `what_to_check`. The full-frame plots in `plots/` show every track and link.
-2. For anything you check, add a row to `scripts/review_decisions.csv`: `review_id`, `decision` (accept / reject / relink / swap / keep), `link_to` (for relink: the fragment id, e.g. 7.s1, from `track_mapping.csv`), `note`.
-3. Rerun from this step: `Rscript scripts/run_all.R 2`. Reviewed items show `status = reviewed`; accepted and relinked links get confidence 1.
+## 9. How to use the review queue
+Track repair is finished by hand in WormLab. The research tech uses `review_queue.csv` as a work list while repairing the tracks (and adding direction) in WormLab, then re-exports all data into the data folder with a `repair` suffix. Step 1 then reads the repaired files instead of the originals.
+1. Open `review_queue.csv`. It is sorted by recording, then worm, then frame.
+2. Open the recording's WormLab project (`recording_name`). Take worm W01 first and step through its rows in frame order, then W02, and so on; then go on to the next recording.
+3. At each row, go to `frame_lost` / `frame_found`, answer `what_to_check`, and fix the track in WormLab if needed. The full-frame plots in `plots/` show every track and link for comparison.
+4. When all recordings are done, re-export all data with the `repair` suffix and rerun `Rscript scripts/run_all.R`.
 
 ### Columns of `review_queue.csv`
 | column | meaning |
 |---|---|
-| `review_id` | Stable ID for this item. Copy it into `scripts/review_decisions.csv`. |
-| `status` | `pending` or `reviewed` (a decision exists in `review_decisions.csv`). |
-| `confidence` | The model's estimated probability that the call is right (section 6). **Blank = not scored**: a crossing where one track starts or ends inside it, an unlinked fragment with no earlier fragment free to continue it, or a small object (a size rule, not a link). Blank rows are listed first. |
-| `event_type` | `edge_reentry` (worm left the frame and came back), `gap_link` (track lost and found again inside the frame), `clump_link` (worm matched across a clump), `unlinked_fragment` (new identity mid-recording, not linked), `crossing` (two tracked worms crossed), `small_object` (too small to be a whole worm), `manual` (a link you made with `relink`). |
-| `recording_id`, `video_file` | Which recording, and the video to open. |
-| `worm_id` | Worm identity (or identities) involved after repair. |
+| `recording_name` | WormLab project to open (the `.wpr` file name). |
+| `confidence` | The model's estimated probability that the automatic call is right (section 6). **Blank = not scored**: a crossing where one track starts or ends inside it, an unlinked fragment with no earlier fragment free to continue it, or a small object (a size rule, not a link). |
+| `event_type` | `edge_reentry` (worm left the frame and came back), `gap_link` (track lost and found again inside the frame), `clump_link` (worm matched across a clump), `unlinked_fragment` (new identity mid-recording, not linked), `crossing` (two tracked worms crossed; listed under each of the two worms), `small_object` (too small to be a whole worm). |
+| `recording_id`, `video_file` | The pipeline's recording ID and the video. |
+| `worm_id` | Worm identity after the automatic repair. `(from clump)` = WormLab first saw this worm coming out of a clump of merged worms, so who it was before the clump is unknown. This label appears only in this file. |
 | `tracks` | WormLab track numbers: `t3 -> t8` = track 3 was linked to track 8; `t2 & t5` = tracks 2 and 5 crossed. |
 | `frame_lost`, `frame_found` | Frame where the worm was lost and where it was found again. For a crossing: the first and last frame of the overlap. |
-| `time_lost_s`, `time_found_s` | The same as video time in seconds, for scrubbing the video. |
-| `lost_at_px`, `found_at_px` | x,y in video pixels from the top-left corner, where the worm was lost and found. |
-| `best_alternative` | The strongest competing answer, with its confidence in brackets. For a link: the other fragment it could have been linked to (e.g. `7.s1 (0.55)`). For a crossing: `identities swapped`. If this number is close to `confidence`, the call is close. Blank = no competitor. |
-| `agrees_with_simple_rule` | Whether a simple rule would make the same call as the model. For links, the rule is *nearest position*; for clump links and unlinked fragments, it is *closest body size*. `FALSE` marks where the model departs from common sense, so check those first. Blank = no simple rule applies (crossings, small objects). |
-| `what_to_check` | The question to answer in the video, in plain words. |
-| `decision`, `link_to`, `note` | Copied back from `scripts/review_decisions.csv` once you have reviewed the item. |
+| `what_to_check` | The question to answer in WormLab, in plain words. For a crossing it starts with the other worm, e.g. `Crossed W05.` |
 

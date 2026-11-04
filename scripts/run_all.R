@@ -1,6 +1,6 @@
 # Run the pipeline. Usage, from the project root:
 #   Rscript scripts/run_all.R      run all 4 steps
-#   Rscript scripts/run_all.R 2    start at step 2 (reuses step 1's cache; use after editing review_decisions.csv)
+#   Rscript scripts/run_all.R 2    start at step 2 (reuses step 1's cache; e.g. after changing repair settings)
 # Raw data folders are only read; each step writes only to output/<step>/. Logs go to output/logs/.
 
 steps <- c("1_ingest.R", "2_track_repair.R", "3_build_dataset.R", "4_genotype_compare.R")

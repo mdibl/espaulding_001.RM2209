@@ -112,8 +112,22 @@ CANON_PREFIX <- "BatchExport_KALMANSMOOTHED"
 # Generic, lenient pattern: captures every variant observed so that the validator can report each deviation.
 FILE_RE <- "^(BatchExport)([._]*)(KALMAN[A-Z]*)(\\.csv)?_(.+?)(?:Track_([0-9]+))?\\.csv$"
 
+# ---- repaired re-exports ------------------------------------------------------
+# After the tracks are repaired by hand in WormLab, the data are re-exported with a 'repair' suffix, either in the file
+# names (e.g. ..._Area_repair.csv) or in a folder name (e.g. RING_ONE_REPAIR/ or RING_ONE/repair/). The exact form is
+# not known until the first re-export, so matching is lenient (any case, 'repair' or 'repaired').
+REPAIR_WORD <- CFG$paths$repair_pattern %||% "repair"
+is_repair_name <- function(x) grepl(paste0(REPAIR_WORD, "(ed)?"), x, ignore.case = TRUE)
+strip_repair <- function(x) {
+  w <- paste0("(?i)", REPAIR_WORD, "(ed)?")
+  x <- gsub(paste0("[ _.-]*", w, "(?=\\.csv$|$)"), "", x, perl = TRUE)       # suffix: ..._repair.csv / RING_ONE_REPAIR
+  x <- gsub(paste0("^", w, "[ _.-]*"), "", x, perl = TRUE)                     # prefix: repair_...
+  gsub(paste0("([ _.-])", w, "[ _.-]"), "\\1", x, perl = TRUE)                # infix: ..._repair_...
+}
+repair_token <- function(x) str_extract(x, regex(paste0("[ _.-]*", REPAIR_WORD, "(ed)?"), ignore_case = TRUE))
+
 parse_export_name <- function(fname) {
-  m <- str_match(fname, regex(FILE_RE, ignore_case = FALSE))
+  m <- str_match(strip_repair(fname), regex(FILE_RE, ignore_case = FALSE))
   raw_metric <- str_trim(m[, 6])
   # fuzzy match against the controlled vocabulary to catch typos
   matched <- vapply(raw_metric, function(r) {
@@ -138,16 +152,31 @@ parse_export_name <- function(fname) {
 }
 
 # Folders inside WORMLAB_DATA_FILES -> tibble of rings (present or empty).
-list_ring_dirs <- function() {
+list_ring_dirs <- function(include_repair = FALSE) {
   data_dir <- proj_path(CFG$paths$data_dir)
   rounds <- list.dirs(data_dir, recursive = FALSE)
-  rings <- unlist(lapply(rounds, list.dirs, recursive = FALSE))
-  tibble(ring_dir = rings,
-         folder = file.path(basename(dirname(rings)), basename(rings))) |>
-    bind_cols(parse_round_ring(basename(dirname(rings))) |> select(round),
-              parse_round_ring(basename(rings)) |> select(ring)) |>
+  rings <- as.character(unlist(lapply(rounds, list.dirs, recursive = FALSE)))
+  out <- tibble(ring_dir = rings,
+                folder = file.path(basename(dirname(rings)), basename(rings)),
+                repair_dir = is_repair_name(basename(rings)) | is_repair_name(basename(dirname(rings)))) |>
+    bind_cols(parse_round_ring(strip_repair(basename(dirname(rings)))) |> select(round),
+              parse_round_ring(strip_repair(basename(rings))) |> select(ring)) |>
     mutate(recording_id = make_recording_id(round, ring)) |>
     arrange(round, ring)
+  if (include_repair) out else out |> filter(!repair_dir) |> select(-repair_dir)
+}
+
+# Every data file of one recording: its ring folder, any repair-named subfolder inside it, and any repair-named copy of
+# the ring (or round) folder. Paths are absolute; `repaired` marks files from a repaired re-export.
+recording_data_files <- function(rid, all_dirs = list_ring_dirs(include_repair = TRUE)) {
+  d <- all_dirs |> filter(recording_id == rid)
+  if (!nrow(d)) return(tibble(path = character(), repaired = logical()))
+  sub <- unlist(lapply(d$ring_dir, function(x) { s <- list.dirs(x, recursive = FALSE); s[is_repair_name(basename(s))] }))
+  dirs <- c(d$ring_dir, sub)
+  p <- unlist(lapply(dirs, list.files, all.files = TRUE, no.. = TRUE, full.names = TRUE))
+  p <- p[!dir.exists(p)]
+  rel <- substring(p, nchar(proj_path(CFG$paths$data_dir)) + 2)
+  tibble(path = p, repaired = is_repair_name(rel))
 }
 
 IGNORED_FILE_RE <- "^(\\.DS_Store|Thumbs\\.db|~\\$.*|\\._.*)$"

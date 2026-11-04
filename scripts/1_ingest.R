@@ -3,12 +3,15 @@
 # Inputs : WORMLAB_DATA_FILES/ (CSV exports), WORMLAB_METADATA/ (xlsx sheets), WORMLAB_PROJECT_FILES/*.wpr (settings only)
 # Outputs: output/1_ingest/
 #   INGEST_REPORT.md   one page: data status, file-naming problems, metadata discrepancies, raw track summary
-#   recordings.csv     one row per recording: ID, plate (= round), ring, strain, video, dates/times, conditions, scale
+#   recordings.csv     one row per recording: ID, plate (= round), ring, strain, data version (original / repaired),
+#                      video, dates/times, conditions, scale
 #   rename_files.csv   every file whose name is not in the standard form: current name -> suggested name, and why
 #   (machine-only data for later steps goes to output/_cache/1_ingest/)
 #
 # Parts (each runs in its own scope; they communicate through the cache):
-#   A. File names   parse every file name with one regex, check prefixes, metric names, track numbering, sequence names
+#   A. File names   pick each ring's data version (hand-repaired re-export with a 'repair' suffix if present, else
+#                   the original export); parse every file name with one regex, check prefixes, metric names, track
+#                   numbering, sequence names
 #   B. Recordings   canonical recording table from metadata sheets, .wpr settings, video names; discrepancy log
 #   C. Read data    read all CSV layouts (BOM, ragged rows, shifted Direction header) into tidy per-frame tables
 #   D. Raw QC       per-frame flags (jumps, size outliers, low fit, near frame edge) and per-track QC summary
@@ -30,12 +33,26 @@ local({
   rings <- list_ring_dirs()
 
   # ---- per-file parse --------------------------------------------------------------------------
+  all_dirs <- list_ring_dirs(include_repair = TRUE)
   files <- map_dfr(seq_len(nrow(rings)), function(i) {
-    f <- list.files(rings$ring_dir[i], all.files = TRUE, no.. = TRUE)
-    if (!length(f)) return(NULL)
-    tibble(folder = rings$folder[i], recording_id = rings$recording_id[i], path = file.path(rings$ring_dir[i], f))
+    f <- recording_data_files(rings$recording_id[i], all_dirs)
+    if (!nrow(f)) return(NULL)
+    f |> mutate(recording_id = rings$recording_id[i], .before = 1)
   }) |>
-    mutate(file_name = basename(path))
+    mutate(file_name = basename(path),
+           folder = dirname(substring(path, nchar(proj_path(CFG$paths$data_dir)) + 2)), .before = path)
+
+  # repaired re-exports (hand-repaired in WormLab, 'repair' suffix): a ring with any repaired data file uses only those
+  data_versions <- files |> filter(!str_detect(file_name, IGNORED_FILE_RE)) |>
+    group_by(recording_id) |>
+    summarise(data_version = if (isTRUE(CFG$paths$prefer_repaired) && any(repaired)) "repaired" else "original",
+              n_files_not_used = sum(repaired != (data_version == "repaired")), .groups = "drop")
+  data_versions <- rings |> select(recording_id) |> left_join(data_versions, by = "recording_id") |>
+    mutate(data_version = coalesce(data_version, "original"), n_files_not_used = coalesce(n_files_not_used, 0L))
+  files <- files |> left_join(data_versions |> select(recording_id, data_version), by = "recording_id") |>
+    filter(repaired == (data_version == "repaired") | str_detect(file_name, IGNORED_FILE_RE)) |>
+    select(-data_version)
+  log_msg(sum(data_versions$data_version == "repaired"), " of ", nrow(data_versions), " recordings use repaired re-exports")
 
   # system files directly under the data dir / round dirs too
   stray_top <- list.files(proj_path(CFG$paths$data_dir), all.files = TRUE, recursive = TRUE, no.. = TRUE)
@@ -227,7 +244,8 @@ local({
                      if (!ci && std) "no '.csv_' in the name, unlike the other files of this WormLab export batch",
                      if (!exact) "metric name misspelled"), collapse = "; ")
            }))
-  rename_data <- df |> filter(file_name != suggested_name) |>
+  df <- df |> mutate(suggested_name = if_else(repaired, str_replace(suggested_name, "\\.csv$", paste0(coalesce(repair_token(file_name), "_repair"), ".csv")), suggested_name))
+  rename_data <- df |> filter(strip_repair(file_name) != strip_repair(suggested_name)) |>
     transmute(folder = file.path(CFG$paths$data_dir, folder), current_name = file_name, suggested_name, problem)
   rename_other <- other |> filter(!ignored, issues != "") |>
     mutate(suggested_name = if_else(str_detect(issues, "duplicate_file_for_recording") & str_detect(file_name, "RING_[0-9]"),
@@ -242,7 +260,8 @@ local({
 
   save_cache(files, 1, "filename_validation.rds")
   save_cache(ring_summary, 1, "filename_ring_checks.rds")
-  save_cache(list(other = other, rename = rename, std_infix = std_infix, stray_top = stray_top, rings = rings), 1, "filename_extra.rds")
+  save_cache(list(other = other, rename = rename, std_infix = std_infix, stray_top = stray_top, rings = rings,
+                  data_versions = data_versions), 1, "filename_extra.rds")
   log_msg("1A done: ", sum(files$n_issues > 0), " files with issues; ", nrow(rename), " files to rename")
 })
 
@@ -377,6 +396,7 @@ local({
 
   fv <- read_rds_out(1, "filename_validation.rds")
   ring_dirs <- list_ring_dirs() |> select(recording_id, data_folder = folder)
+  data_versions <- read_rds_out(1, "filename_extra.rds")$data_versions |> select(recording_id, data_version)
   data_status <- fv |> filter(!ignored) |> group_by(recording_id) |>
     summarise(n_data_files = n(), sequence_name_in_files = paste(unique(na.omit(sequence)), collapse = " | "),
               n_tracks_exported = max(track, na.rm = TRUE))
@@ -388,6 +408,7 @@ local({
     left_join(cond, by = c("round", "ring")) |>
     left_join(ring_dirs, by = "recording_id") |>
     left_join(data_status, by = "recording_id") |>
+    left_join(data_versions, by = "recording_id") |>
     left_join(wpr_tbl, by = "recording_id") |>
     left_join(wpr_wide, by = "recording_id") |>
     left_join(wdfs, by = "recording_id") |>
@@ -434,7 +455,7 @@ local({
   ) |> arrange(recording_id)
 
   save_cache(recordings, 1, "recordings.rds")
-  write_table(recordings |> transmute(recording_id, day, plate = round, ring, genotype, data_status, video_file, video_datetime,
+  write_table(recordings |> transmute(recording_id, day, plate = round, ring, genotype, data_status, data_version, video_file, video_datetime,
                                       plated_date, put_in_ring_date, put_in_ring_time, imaged_time_conditions, acclimation_min,
                                       minutes_in_ring_before_video = round(minutes_in_ring_before_video, 1), temperature_f,
                                       scale_um_per_px, fps, frame_width_px, frame_height_px, wormlab_threshold = wpr_thresholdLevel,
@@ -451,9 +472,7 @@ local({
 
   log_msg("1C reading exports")
   fv <- read_rds_out(1, "filename_validation.rds") |>
-    filter(!ignored, parsed, !is.na(metric)) |>
-    left_join(list_ring_dirs() |> select(recording_id, ring_dir), by = "recording_id") |>
-    mutate(path = file.path(ring_dir, file_name))
+    filter(!ignored, parsed, !is.na(metric))
   recs <- read_rds_out(1, "recordings.rds")
 
   # column names for per-frame scalar metrics
@@ -673,6 +692,12 @@ local({
     "## Data",
     sprintf("- %d of %d recordings have exported data; missing: %s.", sum(recs$data_status == "present"), nrow(recs),
             paste(recs[data_status == "missing", recording_id], collapse = ", ")),
+    { dv <- as.data.table(fx$data_versions)[recording_id %in% recs[data_status == "present", recording_id]]
+      if (any(dv$data_version == "repaired"))
+        sprintf("- **%d of %d recordings use the hand-repaired re-export** (`repair` in the file or folder name): %s. Their original exports are ignored. Still original: %s.",
+                sum(dv$data_version == "repaired"), nrow(dv), paste(dv[data_version == "repaired", recording_id], collapse = ", "),
+                if (any(dv$data_version == "original")) paste(dv[data_version == "original", recording_id], collapse = ", ") else "none")
+      else "- All recordings use the original WormLab exports (no hand-repaired re-export with a `repair` suffix found yet)." },
     sprintf("- %d data files read (%d per-ring metrics + 3 per-track files per worm track). %s",
             sum(!files$ignored & files$parsed), CFG$design$expected_metrics_per_ring,
             if (presence_ok) "All metric files agree on which frames each track is present in." else "WARNING: metric files disagree on frame presence for some tracks."),

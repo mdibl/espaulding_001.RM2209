@@ -1,12 +1,12 @@
-# 2 - TRACK REPAIR: stitch WormLab's fragmented tracks into worms, with a learned link model and a human review loop.
+# 2 - TRACK REPAIR: stitch WormLab's fragmented tracks into worms with a learned link model, and list every call worth
+#     checking as a work list for repairing the tracks in WormLab.
 #
 # Inputs : output/_cache/1_ingest/ (raw per-frame data, midlines, recordings, field of view)
-#          scripts/review_decisions.csv (human decisions from a previous review; optional)
 # Outputs: output/2_track_repair/
 #   REPAIR_REPORT.md      what the repair does, how the link model was built, trained and tested, its limits,
-#                         results per recording, and how to review
-#   review_queue.csv      every repair call a human may want to check: worm, frames, time, pixel position in the video,
-#                         confidence, the best alternative, whether a simple rule agrees; lowest confidence first
+#                         results per recording, and how to use the review queue
+#   review_queue.csv      work list for repairing tracks in WormLab: one row per worm and event, sorted by recording,
+#                         worm, then frame; worms first seen coming out of a clump are marked "(from clump)"
 #   track_mapping.csv     every WormLab track fragment -> repaired worm, with link type, gap and confidence
 #   plots/<recording>.png full-frame raw vs repaired tracks + timeline, to view next to the video
 #   (machine-only data for step 3 goes to output/_cache/2_track_repair/)
@@ -14,7 +14,7 @@
 # Parts:
 #   A. Fragments     split tracks at identity jumps; classify fragments as worm / clump (2+ merged worms) / debris
 #   B. Learn         fit the link model on artificial breaks in WormLab's own unbroken tracks; test on held-out recordings
-#   C. Link          score every possible fragment-to-fragment link, apply human decisions, choose links one-to-one;
+#   C. Link          score every possible fragment-to-fragment link, choose links one-to-one;
 #                    match worms in and out of clumps
 #   D. Contacts      touching / crossing / clumping between worms; identity check across every crossing
 #   E. Review        review queue, repair plots, report
@@ -31,61 +31,18 @@ recs <- as.data.table(read_rds_out(1, "recordings.rds"))
 fps_of <- setNames(recs$fps, recs$recording_id)
 scale_of <- setNames(recs$scale_um_per_px, recs$recording_id)
 video_of <- setNames(recs$video_file, recs$recording_id)
+wpr_of <- setNames(recs$wpr_file, recs$recording_id)
 frames <- read_rds_out(1, "frames_raw_qc.rds")
 fov <- read_rds_out(1, "ring_geometry.rds")[, .(recording_id, fov_w_um, fov_h_um)]
 short_w <- function(x) sub(".*_W", "W", x)
 px <- function(um, rid) round(um / scale_of[rid])
 fmt_t <- function(frame, rid) round((frame - 1) / fps_of[rid], 1)
 
-# ==== human decisions ===================================================================================================
-dec_path <- proj_path("scripts", "review_decisions.csv")
-if (!file.exists(dec_path)) {
-  writeLines(c("# Human review decisions, applied on the next run of step 2. Copy review_id from output/2_track_repair/review_queue.csv.",
-               "# decision: accept (link / identity is right) | reject (remove this link) | relink (link to the fragment in link_to)",
-               "#           | swap (crossing: the two worms swapped identity) | keep (unlinked fragment: it really is a separate worm)",
-               "# link_to : fragment id (e.g. 7.s1) for relink; for an unlinked fragment, the fragment it continues from.",
-               "review_id,decision,link_to,note"), dec_path)
-}
-dec_lines <- grep("^\\s*#", readLines(dec_path), value = TRUE, invert = TRUE)
-decisions <- fread(text = c(dec_lines, ""), colClasses = "character", fill = TRUE)
-for (col in c("review_id", "decision", "link_to", "note")) if (!col %in% names(decisions)) decisions[, (col) := character()]
-decisions <- decisions[nzchar(review_id) & nzchar(decision)]
-decisions[, decision := tolower(trimws(decision))]
-bad <- decisions[!decision %in% c("accept", "reject", "relink", "swap", "keep")]
-if (nrow(bad)) stop("Unknown decision(s) in review_decisions.csv: ", paste(bad$review_id, bad$decision, collapse = "; "))
-rid_re <- "^(D[0-9]_R[0-9]{2}_RG[0-9])_"
-dlink <- decisions[grepl("_to_", review_id)]
-dlink[, c("recording_id", "from", "to") := if (.N) tstrsplit(sub(rid_re, "\\1|", review_id), "\\||_to_") else list(character(), character(), character())]
-dunl <- decisions[grepl("_unlinked$", review_id)][, `:=`(recording_id = sub(paste0(rid_re, ".*"), "\\1", review_id),
-                                                       seg = sub(paste0(rid_re, "(.*)_unlinked$"), "\\2", review_id))]
-dcross <- decisions[grepl("_cross_", review_id)]
-if (nrow(dcross)) dcross[, c("recording_id", "track_a", "track_b", "frame") :=
-                           tstrsplit(sub("^(D[0-9]_R[0-9]{2}_RG[0-9])_cross_t([0-9]+)_t([0-9]+)_F([0-9]+)$", "\\1|\\2|\\3|\\4", review_id), "|", fixed = TRUE)]
-force <- rbind(dlink[decision == "accept", .(recording_id, from, to)],
-               dlink[decision == "relink", .(recording_id, from, to = link_to)],
-               dunl[decision == "relink", .(recording_id, from = link_to, to = seg)])
-forbid <- rbind(dlink[decision %in% c("reject", "relink"), .(recording_id, from, to)])
-swap_splits <- if (nrow(dcross[decision == "swap"])) dcross[decision == "swap", .(recording_id, track = as.integer(c(track_a, track_b)),
-                                                                                    split_frame = as.integer(c(frame, frame)))] else NULL
-log_msg(nrow(decisions), " human decisions loaded (", nrow(force), " forced links, ", nrow(forbid), " forbidden, ",
-        if (is.null(swap_splits)) 0 else nrow(swap_splits) / 2, " swaps)")
-
 # ==== A. FRAGMENTS ======================================================================================================
-sg <- make_segments(frames, rp, swap_splits)
+sg <- make_segments(frames, rp)
 frames <- sg$frames
 seg <- classify_segments(segment_features(frames, rp), rp, qp)
 frames <- merge(frames, seg[, .(recording_id, segment_id, seg_class)], by = c("recording_id", "segment_id"))
-# swap decisions: cross-link the pieces either side of the split
-if (!is.null(swap_splits)) {
-  for (i in seq_len(nrow(dcross[decision == "swap"]))) {
-    d <- dcross[decision == "swap"][i]; f0 <- as.integer(d$frame)
-    piece <- function(tr, before) frames[recording_id == d$recording_id & track == as.integer(tr) &
-                                         (if (before) frame < f0 else frame >= f0)][order(if (before) -frame else frame)][1, segment_id]
-    a0 <- piece(d$track_a, TRUE); a1 <- piece(d$track_a, FALSE); b0 <- piece(d$track_b, TRUE); b1 <- piece(d$track_b, FALSE)
-    force <- rbind(force, data.table(recording_id = d$recording_id, from = c(a0, b0), to = c(b1, a1)))
-    forbid <- rbind(forbid, data.table(recording_id = d$recording_id, from = c(a0, b0), to = c(a1, b1)))
-  }
-}
 F <- frames[seg_class != "debris"][, unit := segment_id]
 F <- add_frame_context(F, cp$crowd_radius_um)
 setkey(F, recording_id, unit, frame)
@@ -114,26 +71,18 @@ link_recording <- function(rid) {
   s <- seg[recording_id == rid]
   w <- s[seg_class == "worm"]
   fps <- fps_of[[rid]]
-  fo <- force[recording_id == rid]; fb <- forbid[recording_id == rid]
   # every pair of worm fragments B starting 1..max_gap frames after A ends (longer window at the frame edge)
   P <- CJ(end_unit = w$segment_id, start_unit = w$segment_id)[end_unit != start_unit]
   P <- merge(P, w[, .(end_unit = segment_id, end_f = end, ee = ends_at_edge)], by = "end_unit")
   P <- merge(P, w[, .(start_unit = segment_id, start_f = start, se = starts_at_edge)], by = "start_unit")
   P[, gap := start_f - end_f]
-  forced_key <- paste(fo$from, fo$to)
-  P <- P[(gap >= 1 & gap <= fifelse(ee & se, rp$edge_max_gap_frames, rp$max_gap_frames)) |
-           (paste(end_unit, start_unit) %in% forced_key & gap >= 1)]
+  P <- P[gap >= 1 & gap <= fifelse(ee & se, rp$edge_max_gap_frames, rp$max_gap_frames)]
   P[, `:=`(pair_id = .I, recording_id = rid)]
   X <- if (nrow(P)) features_for(F, P[, .(pair_id, recording_id, end_unit, end_f, start_unit, start_f)], fps_of, rp, qp) else data.table()
   if (nrow(X)) {
     X[, p := predict(L$motion, X)]
     X[, valid := in_window & p >= rp$min_link_p]
-    X[, `:=`(from = end_unit, to = start_unit, gap = start_f - end_f, manual = FALSE)]
-    X[paste(from, to) %in% paste(fb$from, fb$to), valid := FALSE]
-    for (i in seq_len(nrow(fo))) {
-      X[from == fo$from[i] & to == fo$to[i], `:=`(valid = TRUE, p = 1, manual = TRUE)]
-      X[(from == fo$from[i]) != (to == fo$to[i]), valid := FALSE]
-    }
+    X[, `:=`(from = end_unit, to = start_unit, gap = start_f - end_f)]
     X[, cost := -log(pmax(p, 1e-9))]
   }
   links <- if (nrow(X) && any(X$valid)) assign_links(X[valid == TRUE], w$segment_id, -log(rp$min_link_p)) else data.table()
@@ -148,10 +97,9 @@ link_recording <- function(rid) {
       })
       list(vapply(r, `[[`, 0, 1), vapply(r, function(z) as.character(z[[2]]), ""), vapply(r, `[[`, 0, 3))
     }]
-    links[manual == TRUE, confidence := 1]
     nearest <- X[in_window == TRUE, .(nearest_to = to[which.min(dist_um)]), by = from]
     links[, agrees_simple := to == nearest$nearest_to[match(from, nearest$from)]]
-    links[, link_type := fcase(manual, "manual", edge_reentry, "edge_reentry", default = "gap_link")]
+    links[, link_type := fifelse(edge_reentry, "edge_reentry", "gap_link")]
   }
   # clumps: worms going into a merged blob and coming out of it, matched on body-size identity cues
   events <- detect_events(s, rp)
@@ -167,7 +115,7 @@ link_recording <- function(rid) {
     Q <- CJ(end_unit = ins, start_unit = outs)
     Q <- merge(Q, w[, .(end_unit = segment_id, end_f = end)], by = "end_unit")
     Q <- merge(Q, w[, .(start_unit = segment_id, start_f = start)], by = "start_unit")
-    Q <- Q[start_f > end_f & !paste(end_unit, start_unit) %in% paste(fb$from, fb$to)]
+    Q <- Q[start_f > end_f]
     if (!nrow(Q)) next
     Q[, `:=`(pair_id = .I, recording_id = rid)]
     XQ <- features_for(F, Q[, .(pair_id, recording_id, end_unit, end_f, start_unit, start_f)], fps_of, rp, qp,
@@ -183,7 +131,7 @@ link_recording <- function(rid) {
       closest <- XQ[end_unit == ins[k]][which.min(f_dlen + f_darea + f_dwidth), start_unit]
       clump_links[[length(clump_links) + 1]] <- data.table(from = ins[k], to = outs[j], gap = xq$start_f - xq$end_f, agrees_simple = closest == outs[j],
         dist_um = xq$dist_um, p = xq$p, confidence = em$marginal[k, j], runner_up = alt,
-        runner_up_share = if (is.na(alt)) NA_real_ else max(mrow), edge_reentry = FALSE, manual = FALSE,
+        runner_up_share = if (is.na(alt)) NA_real_ else max(mrow), edge_reentry = FALSE,
         link_type = "clump_link", event_id = e$event_id)
     }
   }
@@ -274,7 +222,7 @@ if (nrow(cr)) {
   pk <- dcast(X4, cross_id ~ combo, value.var = "p")
   pk[, p_keep := (aa * bb) / (aa * bb + ab * ba)]
   cr <- merge(cr, pk[, .(cross_id, p_keep)], by = "cross_id", all.x = TRUE)
-  # raw track ids either side of the crossing end (for a possible swap decision)
+  # raw track ids either side of the crossing end
   trk <- function(wid, f) frames_rep[worm_id == wid & frame <= f][order(-frame)][1, track]
   cr[, `:=`(track_a = mapply(trk, worm_a, end), track_b = mapply(trk, worm_b, end))]
 }
@@ -343,7 +291,6 @@ q_links <- lk[, .(review_id = sprintf("%s_%s_to_%s", recording_id, from, to), re
                   x_lost = xl, y_lost = yl, x_found = xf, y_found = yf, confidence, runner_up, runner_up_share,
                   agrees_with_simple_rule = agrees_simple,
                   what_to_check = fcase(
-                    link_type == "manual", "Set by a human decision.",
                     link_type == "clump_link", sprintf("Worm went into a clump of touching worms and came out %.0f s later; is it the same worm? Matched on body size only.", gap / fps_of[recording_id]),
                     link_type == "edge_reentry", sprintf("Worm left the frame edge and came back %.1f s later; same worm?", gap / fps_of[recording_id]),
                     default = sprintf("Track broke for %.1f s; is the fragment that starts at the found position the same worm?", gap / fps_of[recording_id])))]
@@ -373,6 +320,7 @@ q_unl <- if (nrow(ul)) merge(ul, ul_guess, by = c("recording_id", "segment_id"),
                           sprintf("New identity appears mid-recording without a link. Best guess: continues %s (fragment %s); confidence is for that guess.", guess_worm, guess)))] else NULL
 q_cross <- if (nrow(cr)) cr[, .(review_id = sprintf("%s_cross_t%d_t%d_F%d", recording_id, track_a, track_b, end + 1L), recording_id,
                                 event_type = "crossing", worm_id = paste(short_w(worm_a), short_w(worm_b), sep = ","),
+                                worm_a = short_w(worm_a), worm_b = short_w(worm_b),
                                 from_segment = NA_character_, to_segment = NA_character_, from_track = track_a, to_track = track_b,
                                 frame_lost = start, frame_found = end, x_lost = x_um, y_lost = y_um, x_found = x_um, y_found = y_um,
                                 confidence = p_keep, runner_up = fifelse(is.na(p_keep), NA_character_, "identities swapped"), runner_up_share = 1 - p_keep,
@@ -386,30 +334,34 @@ q_small <- mapping[flag_small_object == TRUE, .(review_id = sprintf("%s_%s_small
                                                runner_up = NA_character_, runner_up_share = NA_real_,
                                                what_to_check = sprintf("Object is %.0f%% of a normal worm's area: debris or a real worm? (excluded from analysis)", 100 * med_area / ref_area))]
 queue <- rbindlist(list(q_links, q_unl, q_cross, q_small), fill = TRUE)
-queue[, `:=`(video_file = video_of[recording_id], time_lost_s = fmt_t(frame_lost, recording_id), time_found_s = fmt_t(frame_found, recording_id),
-             x_lost_px = px(x_lost, recording_id), y_lost_px = px(y_lost, recording_id),
-             x_found_px = px(x_found, recording_id), y_found_px = px(y_found, recording_id),
-             confidence = round(confidence, 3), runner_up_share = round(runner_up_share, 3))]
-queue <- merge(queue, decisions[, .(review_id, decision, link_to, note)], by = "review_id", all.x = TRUE)
-# decisions whose item no longer exists (e.g. a rejected link is no longer applied) stay visible as reviewed rows
-gone <- decisions[!review_id %in% queue$review_id]
-if (nrow(gone)) {
-  gone[, recording_id := sub(paste0(rid_re, ".*"), "\\1", review_id)]
-  queue <- rbind(queue, gone[, .(review_id, recording_id, event_type = paste0("decision: ", decision), confidence = NA_real_,
-                                 what_to_check = "Applied from scripts/review_decisions.csv; the original item no longer exists.",
-                                 decision, link_to, note)], fill = TRUE)
-}
-queue[, status := fifelse(is.na(decision), "pending", "reviewed")]
-queue[is.na(video_file), video_file := video_of[recording_id]]
-queue[, `:=`(tracks = fifelse(is.na(to_track), NA_character_, fifelse(is.na(from_track), paste0("t", to_track), paste0("t", from_track, fifelse(event_type == "crossing", " & t", " -> t"), to_track))),
-             lost_at_px = fifelse(is.na(x_lost_px), NA_character_, paste0(x_lost_px, ",", y_lost_px)),
-             found_at_px = fifelse(is.na(x_found_px) | event_type == "crossing", NA_character_, paste0(x_found_px, ",", y_found_px)),
-             best_alternative = fifelse(is.na(runner_up), NA_character_, sprintf("%s (%.2f)", runner_up, runner_up_share)))]
-queue <- queue[, .(review_id, status, confidence, event_type, recording_id, video_file, worm_id, tracks, frame_lost, frame_found,
-                   time_lost_s, time_found_s, lost_at_px, found_at_px, best_alternative, agrees_with_simple_rule, what_to_check,
-                   decision, link_to, note)]
-setorder(queue, confidence, recording_id, frame_lost, na.last = FALSE)
-write_table(queue, 2, "review_queue.csv")
+queue[, `:=`(confidence = round(confidence, 3), runner_up_share = round(runner_up_share, 3))]
+queue[, tracks := fifelse(is.na(to_track), NA_character_, fifelse(is.na(from_track), paste0("t", to_track), paste0("t", from_track, fifelse(event_type == "crossing", " & t", " -> t"), to_track)))]
+setorder(queue, recording_id, frame_lost, frame_found)
+
+# ---- review_queue.csv: a work list for repairing tracks in WormLab ------------------------------------------------------
+# One row per worm and event (a crossing is listed under both of its worms), sorted recording -> worm -> frame, so the
+# tech can open a recording and step through worm 1's events in frame order, then worm 2's, and so on.
+cross_rows <- if (nrow(queue[event_type == "crossing"])) rbind(
+  queue[event_type == "crossing"][, `:=`(worm_id = worm_a, other = worm_b)],
+  queue[event_type == "crossing"][, `:=`(worm_id = worm_b, other = worm_a)]) else NULL
+if (!is.null(cross_rows)) cross_rows[, what_to_check := sprintf("Crossed %s. %s", other, what_to_check)]
+work <- rbind(queue[event_type != "crossing"], cross_rows, fill = TRUE)
+# worms first seen coming out of a clump (marked in this file only): the worm's first fragment starts within
+# collision_radius_um of a clump, during the clump or up to collision_window_frames after it, so who it was before is unknown
+blob_xy <- frames_rep[seg_class == "merged_blob", .(recording_id, frame, bx = x_um, by = y_um)]
+starts <- mapping[link_type == "chain_start", .(recording_id, worm_id, start, xs, ys)]
+from_clump <- starts[, .(from_clump = {
+  b <- blob_xy[recording_id == .BY$recording_id & frame >= start - rp$collision_window_frames & frame <= start]
+  nrow(b) > 0 && min(sqrt((b$bx - xs)^2 + (b$by - ys)^2), na.rm = TRUE) <= rp$collision_radius_um
+}), by = .(recording_id, worm_id)][from_clump == TRUE][, worm_id := short_w(worm_id)]
+work <- merge(work, unique(from_clump), by = c("recording_id", "worm_id"), all.x = TRUE)
+work[, `:=`(worm_n = as.integer(sub("^W", "", worm_id)), frame_key = coalesce(frame_lost, frame_found),
+            recording_name = sub("\\.wpr$", "", wpr_of[recording_id]), video_file = video_of[recording_id])]
+work[from_clump == TRUE, worm_id := paste(worm_id, "(from clump)")]
+setorder(work, recording_id, worm_n, frame_key, frame_found, na.last = TRUE)
+work <- work[, .(recording_name, confidence, event_type, recording_id, video_file, worm_id, tracks, frame_lost, frame_found, what_to_check)]
+write_table(work, 2, "review_queue.csv")
+log_msg("2E: review queue ", nrow(queue), " events -> ", nrow(work), " work-list rows; ", uniqueN(from_clump), " worms marked (from clump)")
 
 # ---- repair plots (full video frame, to view next to the video) --------------------------------------------------------
 touch_runs <- touch_frames[order(recording_id, worm_id, frame)][, call_bouts(frame, rep(TRUE, .N), cp$merge_gap_frames, cp$min_bout_frames),
@@ -482,7 +434,9 @@ summ <- mapping[, .(tracks = uniqueN(orig_track), fragments = .N, debris = sum(s
                     links = sum(!is.na(link_from)), identities = uniqueN(worm_id, na.rm = TRUE),
                     lowest_conf = suppressWarnings(round(min(confidence, na.rm = TRUE), 2))), by = recording_id]
 summ[!is.finite(lowest_conf), lowest_conf := NA]
-summ <- merge(summ, queue[, .(review_items = .N, pending = sum(status == "pending")), by = recording_id], by = "recording_id", all.x = TRUE)
+summ <- merge(summ, queue[, .(review_events = .N), by = recording_id], by = "recording_id", all.x = TRUE)
+# event-level queue (one row per event; the CSV work list repeats crossings per worm) for step 3's counts
+save_cache(queue[, .(recording_id, event_type, confidence)], 2, "review_events.rds")
 save_cache(frames_rep, 2, "frames_repaired.rds")
 save_cache(mapping, 2, "segment_mapping.rds")
 save_cache(worm_contact, 2, "worm_contact.rds")
@@ -514,9 +468,9 @@ md <- c(
           sum(summ$tracks), sum(summ$fragments), sum(summ$debris), sum(summ$clumps), sum(seg$seg_class == "worm")),
   sprintf("- %d links re-joined worm fragments, giving %d worm identities for %d recordings x %d worms = %d real worms.",
           nrow(links), sum(summ$identities), nrow(summ), CFG$design$worms_per_ring, nrow(summ) * CFG$design$worms_per_ring),
-  sprintf("- `review_queue.csv` lists %d items (%d pending): %s.", nrow(queue), sum(queue$status == "pending"),
+  sprintf("- `review_queue.csv` lists %d events to check while repairing the tracks in WormLab (%d rows, because a crossing is listed under both worms): %s.", nrow(queue), nrow(work),
           paste(queue[, .N, by = event_type][, sprintf("%d %s", N, gsub("_", " ", event_type))], collapse = ", ")),
-  sprintf("- On held-out recordings the link model picked the right continuation %.1f%% of the time; the simple nearest-position rule %.1f%%. The model is not more accurate than common sense at *choosing*; what it adds is a calibrated confidence for each call, which decides what goes to the top of the review queue.",
+  sprintf("- On held-out recordings the link model picked the right continuation %.1f%% of the time; the simple nearest-position rule %.1f%%. The model is not more accurate than common sense at *choosing*; what it adds is a calibrated confidence for each call, which shows which calls in the review queue are least certain.",
           acc[1, model_correct_pct], acc[1, nearest_rule_correct_pct]), "",
   "## 1. What the repair does",
   "Rules (fixed thresholds in `config.yml`, no learning):",
@@ -552,7 +506,7 @@ md <- c(
           lp$breaks_per_track, rp$max_gap_frames, rp$edge_max_gap_frames, lp$hard_case_weight + 1, L$n$hard_breaks, L$n$breaks),
   sprintf("- **Wrong answers.** Every other worm visible at the moment the gap ends, and within reach, is a wrong candidate (%d in total). For the identity model, the same worm 5-200 s later is the right answer and every other worm at that time is wrong (%d tests).",
           L$n$impostors, L$n$identity_pairs),
-  "- **Key assumption:** WormLab's unbroken tracks are correct. If WormLab silently swapped two worms inside a track, the model learned from that mistake. The crossing check (section 6) and the human review are the safeguards.", "",
+  "- **Key assumption:** WormLab's unbroken tracks are correct. If WormLab silently swapped two worms inside a track, the model learned from that mistake. The crossing check (section 6) and the repair of every queued event in WormLab are the safeguards.", "",
   "## 5. How it was tested",
   sprintf("The model was fitted on %d recordings and tested on the other %d (split within each strain), so every test break comes from recordings it never saw. The final model used on the data was then refitted on all recordings. The nearest-position rule (pick the candidate closest to where the worm was heading) is shown as a common-sense baseline.",
           L$n_heldout$train_recordings, L$n_heldout$recordings), "",
@@ -560,13 +514,13 @@ md <- c(
   fmt_tbl(acc_id), "",
   "Does the confidence mean what it says? Held-out links grouped by their confidence (motion model):", "",
   fmt_tbl(calib[, .(confidence = bin, links = n_links, mean_confidence, fraction_correct = observed_correct)]), "",
-  "**Reading this:** for short gaps both the model and the simple rule are almost always right; the model's advantage is that it says *how sure* it is, which drives the review queue. For clumps and long gaps, body size separates same-strain worms only weakly (see the identity row), so those links are rarely made and appear in the review queue as unlinked fragments.", "",
+  "**Reading this:** for short gaps both the model and the simple rule are almost always right; the model's advantage is that it says *how sure* it is, shown as `confidence` in the review queue. For clumps and long gaps, body size separates same-strain worms only weakly (see the identity row), so those links are rarely made and appear in the review queue as unlinked fragments.", "",
   "## 6. How it is used on the real data",
   sprintf("- **Confidence of a link** = its probability / (its probability + probabilities of all competing candidates for the same end or start + %.2g for 'none of them'). With no competitor and a high probability it is close to 1; two similar candidates give about 0.5 each.", L$lambda),
   "- **Clumps**: every way of matching worms in to worms out (including 'left unseen') is weighed by the identity model; a link's confidence is the share of the total weight held by matchings that contain it.",
   "- **Crossings**: when two worms cross and WormLab keeps both tracks, the before/after ends are scored both ways; confidence = probability the identities were kept. Swaps are never changed automatically.",
-  sprintf("- **Simple-rule check**: `agrees_with_simple_rule` in the review queue says whether the nearest-position rule (links) or closest-body-size rule (clumps, unlinked fragments) would have made the same call. %d of %d applied links disagree%s.",
-          nrow(disagree), nrow(real_links), if (nrow(disagree)) paste0(": ", paste(disagree$review_id, collapse = ", ")) else ""), "",
+  sprintf("- **Simple-rule check**: for each applied link, the report checks whether the nearest-position rule (links) or closest-body-size rule (clump links) would have made the same call. %d of %d applied links disagree%s. These are worth a closer look in WormLab.",
+          nrow(disagree), nrow(real_links), if (nrow(disagree)) paste0(": ", paste(disagree[, sprintf("%s %s (%s, frame %d)", recording_id, worm_id, tracks, frame_found)], collapse = "; ")) else ""), "",
   "## 7. Limits - when not to trust it",
   "- Artificial breaks in clean tracks are easier than real ones, which happen at collisions and edges. Expect real accuracy to be somewhat lower than the test table, especially for edge re-entries with long gaps (beyond most training gaps).",
   "- Body size barely tells same-strain worms apart, so identity after a long clump is genuinely uncertain. Those cases are left unlinked rather than guessed.",
@@ -574,25 +528,21 @@ md <- c(
   "- Debris / clump classes are threshold rules; `small_object` items in the queue are worm-sized-but-small detections that were excluded.", "",
   "## 8. Results per recording",
   fmt_tbl(summ), "",
-  "## 9. How to review",
-  "1. Open `review_queue.csv` (lowest confidence first). Each row gives the video file, frames, times and pixel positions (x,y from the top-left of the video) of the event, and `what_to_check`. The full-frame plots in `plots/` show every track and link.",
-  "2. For anything you check, add a row to `scripts/review_decisions.csv`: `review_id`, `decision` (accept / reject / relink / swap / keep), `link_to` (for relink: the fragment id, e.g. 7.s1, from `track_mapping.csv`), `note`.",
-  "3. Rerun from this step: `Rscript scripts/run_all.R 2`. Reviewed items show `status = reviewed`; accepted and relinked links get confidence 1.", "",
+  "## 9. How to use the review queue",
+  "Track repair is finished by hand in WormLab. The research tech uses `review_queue.csv` as a work list while repairing the tracks (and adding direction) in WormLab, then re-exports all data into the data folder with a `repair` suffix. Step 1 then reads the repaired files instead of the originals.",
+  "1. Open `review_queue.csv`. It is sorted by recording, then worm, then frame.",
+  "2. Open the recording's WormLab project (`recording_name`). Take worm W01 first and step through its rows in frame order, then W02, and so on; then go on to the next recording.",
+  "3. At each row, go to `frame_lost` / `frame_found`, answer `what_to_check`, and fix the track in WormLab if needed. The full-frame plots in `plots/` show every track and link for comparison.",
+  "4. When all recordings are done, re-export all data with the `repair` suffix and rerun `Rscript scripts/run_all.R`.", "",
   "### Columns of `review_queue.csv`",
   "| column | meaning |", "|---|---|",
-  "| `review_id` | Stable ID for this item. Copy it into `scripts/review_decisions.csv`. |",
-  "| `status` | `pending` or `reviewed` (a decision exists in `review_decisions.csv`). |",
-  "| `confidence` | The model's estimated probability that the call is right (section 6). **Blank = not scored**: a crossing where one track starts or ends inside it, an unlinked fragment with no earlier fragment free to continue it, or a small object (a size rule, not a link). Blank rows are listed first. |",
-  "| `event_type` | `edge_reentry` (worm left the frame and came back), `gap_link` (track lost and found again inside the frame), `clump_link` (worm matched across a clump), `unlinked_fragment` (new identity mid-recording, not linked), `crossing` (two tracked worms crossed), `small_object` (too small to be a whole worm), `manual` (a link you made with `relink`). |",
-  "| `recording_id`, `video_file` | Which recording, and the video to open. |",
-  "| `worm_id` | Worm identity (or identities) involved after repair. |",
+  "| `recording_name` | WormLab project to open (the `.wpr` file name). |",
+  "| `confidence` | The model's estimated probability that the automatic call is right (section 6). **Blank = not scored**: a crossing where one track starts or ends inside it, an unlinked fragment with no earlier fragment free to continue it, or a small object (a size rule, not a link). |",
+  "| `event_type` | `edge_reentry` (worm left the frame and came back), `gap_link` (track lost and found again inside the frame), `clump_link` (worm matched across a clump), `unlinked_fragment` (new identity mid-recording, not linked), `crossing` (two tracked worms crossed; listed under each of the two worms), `small_object` (too small to be a whole worm). |",
+  "| `recording_id`, `video_file` | The pipeline's recording ID and the video. |",
+  "| `worm_id` | Worm identity after the automatic repair. `(from clump)` = WormLab first saw this worm coming out of a clump of merged worms, so who it was before the clump is unknown. This label appears only in this file. |",
   "| `tracks` | WormLab track numbers: `t3 -> t8` = track 3 was linked to track 8; `t2 & t5` = tracks 2 and 5 crossed. |",
   "| `frame_lost`, `frame_found` | Frame where the worm was lost and where it was found again. For a crossing: the first and last frame of the overlap. |",
-  "| `time_lost_s`, `time_found_s` | The same as video time in seconds, for scrubbing the video. |",
-  "| `lost_at_px`, `found_at_px` | x,y in video pixels from the top-left corner, where the worm was lost and found. |",
-  "| `best_alternative` | The strongest competing answer, with its confidence in brackets. For a link: the other fragment it could have been linked to (e.g. `7.s1 (0.55)`). For a crossing: `identities swapped`. If this number is close to `confidence`, the call is close. Blank = no competitor. |",
-  "| `agrees_with_simple_rule` | Whether a simple rule would make the same call as the model. For links, the rule is *nearest position*; for clump links and unlinked fragments, it is *closest body size*. `FALSE` marks where the model departs from common sense, so check those first. Blank = no simple rule applies (crossings, small objects). |",
-  "| `what_to_check` | The question to answer in the video, in plain words. |",
-  "| `decision`, `link_to`, `note` | Copied back from `scripts/review_decisions.csv` once you have reviewed the item. |", "")
+  "| `what_to_check` | The question to answer in WormLab, in plain words. For a crossing it starts with the other worm, e.g. `Crossed W05.` |", "")
 writeLines(md, out_path(2, "REPAIR_REPORT.md"))
-log_msg("2 done: ", uniqueN(mapping$worm_id, na.rm = TRUE), " worm identities; ", nrow(queue), " review items (", sum(queue$status == "pending"), " pending)")
+log_msg("2 done: ", uniqueN(mapping$worm_id, na.rm = TRUE), " worm identities; ", nrow(queue), " review events (", nrow(work), " work-list rows)")

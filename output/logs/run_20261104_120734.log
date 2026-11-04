@@ -1,0 +1,38 @@
+==== 2_track_repair.R
+[12:07:35] 2 track repair
+[12:07:49] 2A: 222 fragments (debris 75, merged_blob 31, worm 116)
+[12:07:51] 2B: model trained on 2426 artificial breaks in 92 good tracks; held-out accuracy 99.7%
+[12:07:51] 2C: 22 links (edge_reentry 20, gap_link 2); 94 worm identities
+[12:08:12] 2D: 81 touch bouts (58 crossings), 31 clumps
+[12:08:12] 2E: review queue 109 events -> 167 work-list rows; 1 worms marked (from clump)
+[12:08:26] 2 done: 94 worm identities; 109 review events (167 work-list rows)
+==== 2_track_repair.R finished in 52.6 s
+==== 3_build_dataset.R
+[12:08:27] 3 build dataset
+[12:09:21] 3 done: 251560 worm-frame rows; 94 worms (85 pass QC)
+==== 3_build_dataset.R finished in 54.4 s
+==== 4_genotype_compare.R
+[12:09:22] 4 genotype comparison
+                   metric n_worms n_recordings  mean_N2 mean_RM2209
+                   <char>   <num>        <num>    <num>       <num>
+1:          speed_1s_um_s      85           14 139.0000     53.8000
+2:      reversals_per_min      85           14   5.1800      7.0800
+3:          omega_per_min      85           14   0.5680      0.7190
+4:              frac_idle      85           14   0.0187      0.0182
+5:         mean_length_um      85           14 987.0000    935.0000
+6:   frac_time_in_contact      85           14   0.0482      0.1160
+7: pct_worm_time_touching      NA           14   4.2000      7.2400
+8:  pct_worm_time_clumped      NA           14   3.4900     17.4000
+   estimate_RM2209_minus_N2 p_model p_model_holm p_recording_means_ttest
+                      <num>   <num>        <num>                   <num>
+1:                -80.20000  0.0115       0.0921                 0.00553
+2:                  1.88000  0.1460       0.5820                 0.06970
+3:                  0.17500  0.5610       1.0000                 0.64200
+4:                  0.00141  0.8960       1.0000                 0.96300
+5:                -50.10000  0.0722       0.3610                 0.10300
+6:                  0.06010  0.0393       0.2750                 0.16400
+7:                  3.04000  0.1520       0.5820                 0.22300
+8:                 14.00000  0.0428       0.2750                 0.06570
+[12:09:29] 4 done
+==== 4_genotype_compare.R finished in 8.0 s
+All steps complete. Log: output/logs/run_20261104_120734.log

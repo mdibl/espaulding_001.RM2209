@@ -1,6 +1,6 @@
 # Step 4 - Genotype comparison report
 
-Generated 2026-10-21 15:26 by `scripts/4_genotype_compare.R`. 85 worms (QC pass, tracked >= 30 s) from 14 recordings: 9 N2 rings and 5 RM2209 rings on 5 plates.
+Generated 2026-11-04 12:37 by `scripts/4_genotype_compare.R`. 85 worms (QC pass, tracked >= 30 s) from 14 recordings: 9 N2 rings and 5 RM2209 rings on 5 plates.
 
 ## Results
 | metric | N2 | RM2209 | difference [95% CI] | p | p (Holm) | p (t-test on recording means) |

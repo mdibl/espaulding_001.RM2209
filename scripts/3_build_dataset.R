@@ -1,13 +1,13 @@
 # 3 - BUILD DATASET: analysis-ready tables from the repaired tracks.
 #
 # Inputs : output/_cache/1_ingest/ (recordings, midlines, posture) and output/_cache/2_track_repair/ (repaired frames,
-#          fragment mapping, contacts), output/2_track_repair/review_queue.csv
+#          fragment mapping, contacts, review events)
 # Outputs: output/3_build_dataset/
 #   DATASET_REPORT.md         one page: status per recording, what the numbers mean, contact summary, next steps
 #   worms_frames.csv.gz       one row per worm per frame: position, speed, behaviour, body size, link confidence,
 #                             per-frame QC. Use rows with worm_qc_pass & frame_qc_ok.
 #   worms_summary.csv         one row per worm: duration, coverage, speed, reversals, size, contact, QC pass / reason
-#   recordings_summary.csv    one row per recording: plate, ring, strain, worms found vs 5, contact / clumping, review status
+#   recordings_summary.csv    one row per recording: plate, ring, strain, worms found vs 5, contact / clumping, review items
 #   contacts.csv              one row per touch / crossing / clump bout, with video time and pixel position
 #   posture_frames.csv.gz     17-point midline, bending angles and curvature per worm per frame
 #   plots/                    worm_counts.png, clumping_over_time.png
@@ -16,7 +16,7 @@
 #   A. Worm summary   per-worm duration, coverage, behaviour, size, QC pass/fail (+ contact from step 2)
 #   B. Frame table    per-frame table for every worm, explicit rows for frames inside link gaps
 #   C. Posture        midline / bending angle / curvature in one table
-#   D. Recordings     counts vs the known 5 worms per ring, contact and clumping, review status, report, plots
+#   D. Recordings     counts vs the known 5 worms per ring, contact and clumping, review items, report, plots
 
 source(file.path(Sys.getenv("WORMLAB_ROOT", "."), "scripts", "R", "utils_ids.R"))
 source(proj_path("scripts", "R", "utils_qc.R"))
@@ -32,7 +32,7 @@ mapping <- read_rds_out(2, "segment_mapping.rds")
 worm_contact <- read_rds_out(2, "worm_contact.rds")
 st <- read_rds_out(2, "frame_status.rds")
 contacts <- read_rds_out(2, "contacts.rds")
-queue <- fread(out_path(2, "review_queue.csv"))
+queue <- read_rds_out(2, "review_events.rds")
 n_frames_tbl <- fr[, .(n_frames_recording = max(frame)), by = recording_id]
 id_cols <- c("recording_id", "genotype", "plate", "ring", "day")
 
@@ -111,7 +111,7 @@ st_rec <- st[, .(pct_time_all_tracked = round(100 * mean(n_tracked >= n_expected
                  pct_worm_time_touching = round(100 * mean(n_touching) / n_expected, 1),
                  pct_worm_time_not_visible = round(100 * mean(n_not_visible) / n_expected, 1)), by = recording_id]
 ct <- contacts[, .(n_touch_bouts = sum(type %in% c("touch", "cross")), n_crossings = sum(type == "cross"), n_clumps = sum(type == "clump")), by = recording_id]
-rq <- queue[, .(review_items = .N, review_pending = sum(status == "pending"),
+rq <- queue[, .(review_items = .N,
                 lowest_confidence = suppressWarnings(min(confidence, na.rm = TRUE))), by = recording_id][!is.finite(lowest_confidence), lowest_confidence := NA]
 counts <- mapping[, .(raw_tracks = uniqueN(orig_track), worms_identified = uniqueN(worm_id, na.rm = TRUE),
                       worms_qc_pass = uniqueN(worm_id[worm_id %in% pass_ids], na.rm = TRUE)), by = recording_id]
@@ -129,7 +129,7 @@ key[, status := {
   if (!length(r)) "OK" else if (r[1] == "NO DATA") r else paste("CHECK:", paste(r, collapse = "; "))
 }, by = recording_id]
 setcolorder(key, c("recording_id", "plate", "ring", "genotype", "status", "worms_qc_pass", "expected_worms", "pct_time_all_tracked",
-                   "pct_worm_time_touching", "pct_worm_time_clumped", "review_pending", "lowest_confidence"))
+                   "pct_worm_time_touching", "pct_worm_time_clumped", "review_items", "lowest_confidence"))
 setorder(key, plate, ring)
 
 # ---- write --------------------------------------------------------------------------------------------------------------
@@ -188,22 +188,37 @@ md <- c(
   "## Status per recording",
   fmt_tbl(key[, .(recording = recording_id, P = plate, R = ring, strain = genotype, `worms (QC pass)` = worms_qc_pass,
                   `% time all 5 tracked` = pct_time_all_tracked, `% worm-time touching` = pct_worm_time_touching,
-                  `% worm-time clumped` = pct_worm_time_clumped, `review pending` = review_pending,
+                  `% worm-time clumped` = pct_worm_time_clumped, `review items` = review_items,
                   `lowest confidence` = round(lowest_confidence, 2), status)]), "",
   "## What the numbers mean",
   sprintf("- **More than %d identities** = one worm's track was split into several IDs (usually after a long clump or absence) and could not be re-joined with confidence. They are not extra worms; step 4 weights each identity by its tracked time so a split worm is not counted twice.", n_expected),
   sprintf("- **%% time all %d tracked** = how often every worm is individually visible. The rest of the time some are clumped or out of frame: their data are missing, not wrong.", n_expected),
-  sprintf("- **QC**: %d of %d identities pass (present >= %.0f s, coverage >= %.0f%%, normal size). Failures: %d much smaller than a worm (likely debris), %d present too briefly.",
-          sum(worms$qc_pass), nrow(worms), q$worm_min_frames / fps_med, 100 * q$worm_min_coverage, sum(worms$any_small_object),
-          sum(!worms$qc_pass & !worms$any_small_object)),
   "- **Frame QC**: `frame_qc_ok` is FALSE for centroid jumps, size outliers and poor WormLab fit; `link_confidence_in` is the confidence of the link that joined that fragment to the worm (empty = start of the worm).",
   "",
+  "## Worm QC: what \"pass QC\" means",
+  sprintf("%d of %d worm identities pass QC. An identity passes only if it meets all three rules below. Only identities that pass are used in step 4.", sum(worms$qc_pass), nrow(worms)), "",
+  "| rule | threshold (`scripts/config.yml`) | why |", "|---|---|---|",
+  sprintf("| present long enough | at least %d frames (%.0f s), `qc.worm_min_frames` | shorter pieces give unreliable rates such as reversals per minute |", q$worm_min_frames, q$worm_min_frames / fps_med),
+  sprintf("| coverage | tracked in at least %.0f%% of the frames between its first and last appearance, `qc.worm_min_coverage` | excludes identities that are mostly gaps |", 100 * q$worm_min_coverage),
+  sprintf("| normal size | median area at least %.0f%% of a typical worm's, `repair.small_area_ratio` | smaller objects are likely debris or a partial detection |", 100 * CFG$repair$small_area_ratio), "",
+  { f <- worms[qc_pass == FALSE]
+    lines <- function(sel, what) { g <- f[sel]; if (!nrow(g)) return(character(0))
+      by_rec <- g[, .N, by = recording_id][order(recording_id)]
+      sprintf("- **%d %s**: %s.", nrow(g), what, paste(sprintf("%s (%d)", by_rec$recording_id, by_rec$N), collapse = ", ")) }
+    c(if (nrow(f)) "Identities that fail:" else "No identity fails QC.",
+      lines(f$any_small_object, "too small (these are the `small_object` items in the review queue)"),
+      lines(!f$any_small_object & f$n_frames < q$worm_min_frames, sprintf("present for less than %.0f s (short fragments that could not be confidently joined to a longer worm)", q$worm_min_frames / fps_med)),
+      lines(!f$any_small_object & f$n_frames >= q$worm_min_frames & f$coverage < q$worm_min_coverage, "with coverage below the threshold")) },
+  "",
+  sprintf("**What passing does not mean:** that an identity is a complete, correctly repaired worm. The %d passing identities still cover only %d real worms, because some worms are split into several identities. Step 4 weights each identity by its tracked time, so a split worm is not counted twice. Passing also says nothing about whether a link is right; that is what the review queue is for.",
+          sum(worms$qc_pass), n_expected * sum(key$data_status == "present")), "",
+  "Each identity's result is in `worms_summary.csv` (`qc_pass`, `qc_fail_reason`); `worm_qc_pass` in `worms_frames.csv.gz` marks the same identities.", "",
   "## Contact and clumping (`contacts.csv`)",
   sprintf("- Touching = two worms' midlines within %d um (about one body width); crossing = the midlines intersect; clump = WormLab saw 2+ worms as one object.", CFG$contact$touch_um),
   paste0("- ", cs$type, ": ", cs$bouts, " bouts, ", cs$total_s, " s in total"),
   "- `clumping_over_time.png` shows, per recording, how many of the 5 worms are alone, touching, clumped or not visible at each moment.", "",
   "## Next steps",
-  "1. Check the lowest-confidence items in `2_track_repair/review_queue.csv` against the videos; enter decisions in `scripts/review_decisions.csv` and rerun `Rscript scripts/run_all.R 2`.",
+  "1. Repair the tracks in WormLab using `2_track_repair/review_queue.csv` as the work list (recording by recording, worm by worm), add direction, re-export all data with the `repair` suffix, and rerun `Rscript scripts/run_all.R`.",
   "2. Recordings with status CHECK have fewer usable worm-minutes; consider whether they should be weighted or excluded in downstream analysis.",
   "3. Strain comparison: `4_genotype_compare/GENOTYPE_REPORT.md`.", "")
 writeLines(md, out_path(3, "DATASET_REPORT.md"))

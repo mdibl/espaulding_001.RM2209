@@ -8,7 +8,10 @@ paths:
   project_dir: WORMLAB_PROJECT_FILES
   video_dir: WORMLAB_VIDEO_FILES
   output_dir: output
-  manual_links: scripts/manual_links.csv
+  # Track repair is finished by hand in WormLab and re-exported with a 'repair' suffix (in the file name or folder name).
+  # When a ring has any repaired files, step 1 uses only those for that ring; otherwise the original exports.
+  repair_pattern: repair
+  prefer_repaired: true
 
 metadata_files:
   blinded: RM2209_AND_N2_BLINDED_SAMPLESHEET.xlsx
